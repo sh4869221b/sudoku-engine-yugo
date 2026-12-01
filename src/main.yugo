@@ -1,0 +1,281 @@
+import core
+import io
+import system
+
+struct Board {
+    var cells: [Int; 81]
+    var rows: [u16; 9]
+    var cols: [u16; 9]
+    var boxes: [u16; 9]
+}
+
+func empty_board() -> Board {
+    return Board(cells: [0; 81], rows: [0; 9], cols: [0; 9], boxes: [0; 9])
+}
+
+@verify
+func box_of(_ row: Int, _ col: Int) -> Int
+    requires 0 <= row && row < 9 && 0 <= col && col < 9
+    ensures 0 <= result && result < 9
+{
+    return (row / 3) * 3 + col / 3
+}
+
+@verify
+func candidate_mask(_ row: u16, _ col: u16, _ box: u16) -> u16
+    ensures result == (u16(511) & ~(row | col | box))
+{
+    return u16(511) & ~(row | col | box)
+}
+
+@verify
+func candidate_bit(_ row: u16, _ col: u16, _ box: u16, _ bit: u16) -> Bool
+    requires (bit & ~u16(511)) == 0
+    ensures result == ((row & bit) == 0 && (col & bit) == 0 && (box & bit) == 0)
+{
+    return (candidate_mask(row, col, box) & bit) == bit
+}
+
+@verify
+func digit_bit(_ digit: Int) -> u16
+    requires 1 <= digit && digit <= 9
+    ensures result != 0 && (result & ~u16(511)) == 0
+    ensures (result & (result - u16(1))) == 0
+{
+    return u16(1) << u16(digit - 1)
+}
+
+@verify
+func write_cell(_ cells: inout [Int; 81], _ index: Int, _ value: Int)
+    requires 0 <= index && index < 81
+    modifies cells
+    ensures cells[index] == value
+    ensures forall (j: MathInt) {
+        0 <= j && j < 81 && j != MathInt(index) ==> cells[j] == old(cells)[j]
+    }
+{
+    cells[index] = value
+}
+
+@verify
+func add_bit(_ mask: u16, _ bit: u16) -> u16
+    ensures (result & bit) == bit
+    ensures (result & ~bit) == (mask & ~bit)
+{
+    return mask | bit
+}
+
+@verify
+func erase_bit(_ mask: u16, _ bit: u16) -> u16
+    ensures (result & bit) == 0
+    ensures (result & ~bit) == (mask & ~bit)
+{
+    return mask & ~bit
+}
+
+@verify
+func restored_mask(_ mask: u16, _ bit: u16) -> u16
+    requires (mask & bit) == 0
+    ensures result == mask
+{
+    return (mask | bit) & ~bit
+}
+
+func place(_ board: inout Board, _ cell: Int, _ digit: Int, _ bit: u16) {
+    let row = cell / 9
+    let col = cell % 9
+    let box = box_of(row, col)
+    write_cell(&board.cells, cell, digit)
+    board.rows[row] = add_bit(board.rows[row], bit)
+    board.cols[col] = add_bit(board.cols[col], bit)
+    board.boxes[box] = add_bit(board.boxes[box], bit)
+}
+
+func remove(_ board: inout Board, _ cell: Int, _ bit: u16) {
+    let row = cell / 9
+    let col = cell % 9
+    let box = box_of(row, col)
+    write_cell(&board.cells, cell, 0)
+    board.rows[row] = erase_bit(board.rows[row], bit)
+    board.cols[col] = erase_bit(board.cols[col], bit)
+    board.boxes[box] = erase_bit(board.boxes[box], bit)
+}
+
+enum InputError {
+    case symbol
+    case size
+    case duplicate
+}
+
+func parse(_ source: ReadSpan<u8>) -> Result<Board, InputError> {
+    var board = empty_board()
+    var index = 0
+    for i in 0..<source.count {
+        let byte = source[i]
+        if byte == 32 || byte == 9 || byte == 10 || byte == 13 { continue }
+        if byte != 46 && (byte < 48 || byte > 57) { return .err(.symbol) }
+        if index >= 81 { return .err(.size) }
+        if byte >= 49 && byte <= 57 {
+            let digit = Int(byte) - 48
+            let bit = digit_bit(digit)
+            let row = index / 9
+            let col = index % 9
+            if !candidate_bit(board.rows[row], board.cols[col], board.boxes[box_of(row, col)], bit) {
+                return .err(.duplicate)
+            }
+            place(&board, index, digit, bit)
+        }
+        index += 1
+    }
+    if index != 81 { return .err(.size) }
+    return .ok(board)
+}
+
+func popcount(_ mask: u16) -> Int {
+    var count = 0
+    var bits = mask
+    while bits != 0 {
+        bits &= bits - 1
+        count += 1
+    }
+    return count
+}
+
+// Search until two distinct solutions are found. A board with fewer than two
+// solutions exhausts every feasible branch. Restore each placement on return.
+struct SearchResult {
+    var first: [Int; 81]
+    var found: Int
+    var exhausted: Bool
+}
+
+@verify
+func mirror(_ i: Int) -> Int
+    requires 0 <= i && i < 81
+    ensures 0 <= result && result < 81
+    ensures 80 - result == i
+{
+    return 80 - i
+}
+
+func from_cells(_ cells: [Int; 81]) -> Board {
+    var board = empty_board()
+    for i in 0..<81 {
+        let d = cells[i]
+        if d != 0 { place(&board, i, d, digit_bit(d)) }
+    }
+    return board
+}
+
+@verify
+func consume_fuel(_ budget: inout Int) -> Bool
+    requires 0 <= budget
+    modifies budget
+    ensures result == (old(budget) > 0)
+    ensures budget == (if result {old(budget) - 1} else {0})
+{
+    if budget == 0 { return false }
+    budget -= 1
+    return true
+}
+
+func solve_board(_ board: inout Board, _ limit: Int, _ budget: Int) -> SearchResult {
+    var result = SearchResult(first: [0; 81], found: 0, exhausted: false)
+    var fuel = budget
+    result.exhausted = !search(&board, &result.first, &result.found, limit, &fuel)
+    return result
+}
+
+func search(_ board: inout Board, _ first: inout [Int; 81], _ found: inout Int,
+            _ limit: Int, _ fuel: inout Int) -> Bool {
+    if !consume_fuel(&fuel) { return false }
+    var selected = -1
+    var options: u16 = 0
+    var minimum = 10
+    for cell in 0..<81 {
+        if board.cells[cell] == 0 {
+            let row = cell / 9
+            let col = cell % 9
+            let candidates = candidate_mask(board.rows[row], board.cols[col], board.boxes[box_of(row, col)])
+            let count = popcount(candidates)
+            if count == 0 { return true }
+            if count < minimum {
+                minimum = count
+                selected = cell
+                options = candidates
+            }
+        }
+    }
+    if selected < 0 {
+        if found == 0 { first = board.cells }
+        found += 1
+        return true
+    }
+    for digit in 1..<10 {
+        let bit = digit_bit(digit)
+        if (options & bit) != 0 {
+            place(&board, selected, digit, bit)
+            let continued = search(&board, &first, &found, limit, &fuel)
+            remove(&board, selected, bit)
+            if !continued { return false }
+            if found == limit { return true }
+            if !consume_fuel(&fuel) { return false }
+        }
+    }
+    return true
+}
+
+func error_message(_ error: InputError) -> StaticString {
+    switch error {
+    case .symbol: return "invalid puzzle: expected ASCII digits, dots or whitespace\n"
+    case .size: return "invalid puzzle: expected exactly 81 cells\n"
+    case .duplicate: return "invalid puzzle: duplicate givens in a row, column or box\n"
+    }
+}
+
+func legacy_run() -> Result<Int, io.Error> uses system.Input {
+    let allocator = core.system_allocator()
+    var input = io.buffered_reader<io.Stdin>(io.stdin(), capacity: 4096, allocator: allocator)?
+    var err = io.stderr()
+    let source = input.read_all(max_bytes: 4096, allocator: allocator)?
+    switch parse(source.span()) {
+    case .err(let error):
+        io.write_literal<io.Output>(&err, error_message(error))?
+        return .ok(2)
+    case .ok(let parsed):
+        var board = parsed
+        let result = solve_board(&board, 2, 200000)
+        if result.exhausted {
+            io.write_literal<io.Output>(&err, "fuel\n")?
+            return .ok(4)
+        }
+        if result.found == 0 {
+            io.write_literal<io.Output>(&err, "no solution\n")?
+            return .ok(3)
+        }
+        if result.found == 2 {
+            io.write_literal<io.Output>(&err, "multiple solutions\n")?
+            return .ok(4)
+        }
+        var out = io.buffered_writer<io.Output>(io.stdout(), capacity: 128, allocator: allocator)?
+        for i in 0..<81 {
+            io.write(&out, result.first[i])?
+            if i % 9 == 8 {
+                io.write_literal<io.BufferedWriter<io.Output>>(&out, "\n")?
+            }
+        }
+        out.flush()?
+        return .ok(0)
+    }
+}
+
+func main() -> Int {
+    switch dispatch() {
+    case .ok(let status): return status
+    case .err(let error):
+        var err = io.stderr()
+        _ = io.write_literal<io.Output>(&err, io.message(error))
+        _ = io.write_literal<io.Output>(&err, "\n")
+        return 1
+    }
+}

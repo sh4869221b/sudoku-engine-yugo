@@ -1,0 +1,123 @@
+// The seeded rank-and-remove shuffle matches Bend on the same initial lists.
+// Its maximum input is 81, so a fixed array avoids per-draw allocation.
+struct Generated {
+    var cells: [Int; 81]
+    var clues: Int
+    var exhausted: Bool
+}
+
+@verify
+func normalize_seed(_ seed: u32) -> u32
+    ensures result != 0
+    ensures result == (if seed == 0 { u32(2463534242) } else { seed })
+{
+    if seed == 0 { return 2463534242 }
+    return seed
+}
+
+@verify
+func next_seed(_ seed: u32) -> u32
+    ensures (seed == 0) == (result == 0)
+{
+    let a = seed ^ (seed << 13)
+    let b = a ^ (a >> 17)
+    return b ^ (b << 5)
+}
+
+func generator_add(_ seed: u32, _ amount: u32) -> u32 {
+    return u32((u64(seed) + u64(amount)) & 4294967295)
+}
+
+func generator_shuffle(_ count: Int, _ start: Int, _ seed: u32) -> [Int; 81] {
+    var source: [Int; 81] = [0; 81]
+    var result: [Int; 81] = [0; 81]
+    for i in 0..<count { source[i] = start + i }
+    var rng = normalize_seed(seed)
+    for i in 0..<count {
+        let remaining = count - i
+        let position = Int(rng % u32(remaining))
+        result[i] = source[position]
+        for j in position..<(remaining - 1) { source[j] = source[j + 1] }
+        rng = next_seed(rng)
+    }
+    return result
+}
+
+func generator_axis(_ seed: u32) -> [Int; 9] {
+    var values: [Int; 9] = [0; 9]
+    let groups = generator_shuffle(3, 0, seed)
+    for group in 0..<3 {
+        let values_in_group = generator_shuffle(3, 0, next_seed(generator_add(seed, u32(group + 1))))
+        for i in 0..<3 { values[group * 3 + i] = groups[group] * 3 + values_in_group[i] }
+    }
+    return values
+}
+
+func generator_complete(_ raw_seed: u32) -> [Int; 81] {
+    let seed = normalize_seed(raw_seed)
+    let row_seed = next_seed(seed)
+    let column_seed = next_seed(row_seed)
+    let rows = generator_axis(row_seed)
+    let cols = generator_axis(column_seed)
+    let digits = generator_shuffle(9, 1, next_seed(column_seed))
+    let transpose = (seed & 1) != 0
+    var cells: [Int; 81] = [0; 81]
+    for i in 0..<81 {
+        var row = i / 9
+        var col = i % 9
+        if transpose {
+            let old = row
+            row = col
+            col = old
+        }
+        let r = rows[row]
+        let c = cols[col]
+        cells[i] = digits[(r * 3 + r / 3 + c) % 9]
+    }
+    return cells
+}
+
+@verify
+func generator_can_remove(_ clues: Int, _ removed: Int, _ target: Int) -> Bool
+    requires 0 <= clues && clues <= 81 && 1 <= removed && removed <= 2
+    requires 0 <= target && target <= 81
+    ensures result == (target + removed <= clues)
+    ensures result ==> (0 <= clues - removed && target <= clues - removed)
+{
+    return clues - removed >= target
+}
+
+func generate_board(_ seed: u32, _ target: Int, _ symmetry: Bool) -> Generated {
+    var cells = generator_complete(seed)
+    var clues = 81
+    var length = 81
+    if symmetry { length = 41 }
+    let order = generator_shuffle(length, 0, next_seed(normalize_seed(seed)))
+    for i in 0..<length {
+        let first = order[i]
+        var last = first
+        if symmetry { last = mirror(first) }
+        var removed = 1
+        if first != last { removed = 2 }
+        if generator_can_remove(clues, removed, target) {
+            let first_digit = cells[first]
+            let last_digit = cells[last]
+            cells[first] = 0
+            cells[last] = 0
+            var board = from_cells(cells)
+            let counted = solve_board(&board, 2, 20000)
+            if counted.exhausted {
+                cells[first] = first_digit
+                cells[last] = last_digit
+                return Generated(cells: cells, clues: clues, exhausted: true)
+            }
+            if counted.found == 1 {
+                clues -= removed
+            } else {
+                cells[first] = first_digit
+                cells[last] = last_digit
+            }
+        }
+    }
+    return Generated(cells: cells, clues: clues, exhausted: false)
+}

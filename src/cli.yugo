@@ -1,0 +1,429 @@
+import core
+import io
+import system
+import text
+
+struct Parsed {
+    var board: Board
+    var reason: Int
+    var unit: Int
+}
+
+// Reasons: 0 valid, 1 length, 2 character, 3 row, 4 column, 5 box.
+func strict_parse(_ source: ReadSpan<u8>) -> Parsed {
+    var board = empty_board()
+    var first = [9, 9, 9]
+    if source.count != 81 {
+        if case .ok(let validated) = text.validate(source) {
+            if text.scalar_count(validated) == 81 {
+                return Parsed(board: board, reason: 2, unit: 0)
+            }
+        }
+        return Parsed(board: board, reason: 1, unit: 0)
+    }
+    for index in 0..<81 {
+        let byte = source[index]
+        if byte == b'0' || byte == b'.' { continue }
+        if byte < b'1' || byte > b'9' { return Parsed(board: board, reason: 2, unit: 0) }
+        let digit = Int(byte) - 48
+        let bit = digit_bit(digit)
+        let row = index / 9
+        let col = index % 9
+        let box = box_of(row, col)
+        if (board.rows[row] & bit) != 0 && row < first[0] { first[0] = row }
+        if (board.cols[col] & bit) != 0 && col < first[1] { first[1] = col }
+        if (board.boxes[box] & bit) != 0 && box < first[2] { first[2] = box }
+        place(&board, index, digit, bit)
+    }
+    for i in 0..<3 {
+        if first[i] != 9 { return Parsed(board: board, reason: 3 + i, unit: first[i]) }
+    }
+    return Parsed(board: board, reason: 0, unit: 0)
+}
+
+func is(_ source: ReadSpan<u8>, _ literal: StaticString) -> Bool {
+    guard case .ok(let value) = text.validate(source) else { return false }
+    return text.equal(value, text.literal(literal))
+}
+
+func mode(_ arg: ReadSpan<u8>) -> Int {
+    if is(arg, "solve") { return 1 }
+    if is(arg, "check") { return 2 }
+    if is(arg, "count") { return 3 }
+    if is(arg, "rate") { return 4 }
+    return 0
+}
+
+func usage(_ message: StaticString) -> Result<Int, io.Error> {
+    var err = io.stderr()
+    io.write_literal(&err, message)?
+    io.write_literal(&err, "\n")?
+    return .ok(1)
+}
+
+func help() -> Result<Int, io.Error> {
+    var out = io.stdout()
+    io.write_literal(&out, "sudoku-engine-yugo solve|check|count|rate <81-character puzzle>\n")?
+    io.write_literal(&out, "sudoku-engine-yugo generate [--seed N] [--count N] [--clues N | --difficulty easy|medium|hard | --minimal] [--symmetry]\n")?
+    io.write_literal(&out, "sudoku-engine-yugo batch <file> solve|check|count|rate\nsudoku-engine-yugo bench <file> | --generate N\n")?
+    io.write_literal(&out, "Use 0 or . for blanks. No embedded whitespace. No arguments: legacy stdin mode.\n")?
+    return .ok(0)
+}
+
+func reason<W: io.Writer>(_ out: inout W, _ value: Parsed) -> Result<(), io.Error> {
+    switch value.reason {
+    case 1: return io.write_literal(&out, "length\n")
+    case 2: return io.write_literal(&out, "character\n")
+    case 3: io.write_literal(&out, "row:")?
+    case 4: io.write_literal(&out, "col:")?
+    default: io.write_literal(&out, "box:")?
+    }
+    io.write(&out, value.unit)?
+    return io.write_literal(&out, "\n")
+}
+
+func write_board<W: io.Writer>(_ out: inout W, _ cells: [Int; 81]) -> Result<(), io.Error> {
+    for i in 0..<81 { io.write(&out, cells[i])? }
+    return io.write_literal(&out, "\n")
+}
+
+func label(_ rating: Rating) -> StaticString {
+    if rating.status >= 2 { return "-" }
+    if rating.status == 1 || rating.score >= 60 { return "Hard" }
+    if rating.score < 25 { return "Easy" }
+    return "Medium"
+}
+
+func technique(_ tag: Int) -> StaticString {
+    switch tag {
+    case 0: return "None"
+    case 1: return "NakedSingle"
+    case 2: return "HiddenSingle"
+    case 3: return "LockedCandidates"
+    default: return "NakedPair"
+    }
+}
+
+func rating_status(_ status: Int) -> StaticString {
+    switch status {
+    case 0: return "ok\n"
+    case 1: return "guess\n"
+    case 2: return "contradiction\n"
+    default: return "fuel\n"
+    }
+}
+
+func evaluate<W: io.Writer>(_ out: inout W, _ cmd: Int, _ source: ReadSpan<u8>, _ batch: Bool) -> Result<Int, io.Error> {
+    var parsed = strict_parse(source)
+    if parsed.reason != 0 {
+        if batch {
+            io.write_literal(&out, "error:")?
+            reason(&out, parsed)?
+        } else if cmd == 2 {
+            io.write_literal(&out, "invalid ")?
+            reason(&out, parsed)?
+        } else {
+            var err = io.stderr()
+            io.write_literal(&err, "invalid ")?
+            reason(&err, parsed)?
+        }
+        return .ok(2)
+    }
+    if cmd == 2 {
+        io.write_literal(&out, "valid\n")?
+        return .ok(0)
+    }
+    if cmd == 4 {
+        let rating = rate_board(parsed.board, 729)
+        if batch {
+            io.write_literal(&out, "label:")?
+            io.write_literal(&out, label(rating))?
+            io.write_literal(&out, " tech:")?
+            io.write_literal(&out, technique(rating.technique))?
+            io.write_literal(&out, " steps:")?
+            io.write(&out, rating.steps)?
+            io.write_literal(&out, " score:")?
+            io.write(&out, rating.score)?
+            io.write_literal(&out, " status:")?
+            io.write_literal(&out, rating_status(rating.status))?
+            return .ok(0)
+        }
+        if rating.status >= 2 {
+            var err = io.stderr()
+            io.write_literal(&err, rating_status(rating.status))?
+            return .ok(rating.status + 1)
+        }
+        io.write_literal(&out, "Difficulty: ")?
+        io.write_literal(&out, label(rating))?
+        io.write_literal(&out, "\nMax technique: ")?
+        io.write_literal(&out, technique(rating.technique))?
+        io.write_literal(&out, "\nSteps: ")?
+        io.write(&out, rating.steps)?
+        io.write_literal(&out, "\nScore: ")?
+        io.write(&out, rating.score)?
+        io.write_literal(&out, "\n")?
+        return .ok(0)
+    }
+    let result = solve_board(&parsed.board, if cmd == 1 {1} else {2}, 200000)
+    if result.exhausted {
+        if batch {
+            io.write_literal(&out, if cmd == 1 {"error:fuel\n"} else {"count:fuel\n"})?
+        } else {
+            var err = io.stderr()
+            io.write_literal(&err, "fuel\n")?
+        }
+        return .ok(4)
+    }
+    if cmd == 3 {
+        if batch { io.write_literal(&out, "count:")? }
+        io.write(&out, result.found)?
+        io.write_literal(&out, "\n")?
+        return .ok(0)
+    }
+    if result.found == 0 {
+        io.write_literal(&out, "unsolved\n")?
+        return .ok(3)
+    }
+    if batch { io.write_literal(&out, "solved:")? }
+    write_board(&out, result.first)?
+    return .ok(0)
+}
+
+struct Options {
+    var seed: u32 = 0
+    var count: Int = 1
+    var clues: Int = 32
+    var symmetry: Bool = false
+    var minimal: Bool = false
+}
+
+func unsigned(_ value: ReadSpan<u8>) -> Optional<Int> {
+    if value.count == 0 { return .none }
+    var result = 0
+    for byte in value {
+        if byte < b'0' || byte > b'9' { return .none }
+        result = result * 10 + Int(byte) - 48
+        if result > 4294967295 { return .none }
+    }
+    return .some(result)
+}
+
+func option_key(_ value: ReadSpan<u8>) -> Int {
+    if is(value, "--seed") { return 1 }
+    if is(value, "--count") { return 2 }
+    if is(value, "--clues") { return 4 }
+    if is(value, "--difficulty") { return 8 }
+    if is(value, "--symmetry") { return 16 }
+    if is(value, "--minimal") { return 32 }
+    return 0
+}
+
+func generate_cli(_ args: ReadSpan<core.Array<u8>>) -> Result<Int, io.Error> {
+    var options = Options()
+    var seen = 0
+    var i = 2
+    while i < args.count {
+        let key = option_key(args[i].span())
+        if key == 0 { return usage("unknown option") }
+        if (seen & key) != 0 { return usage("duplicate option") }
+        seen |= key
+        i += 1
+        if key == 16 { options.symmetry = true; continue }
+        if key == 32 { options.minimal = true; options.clues = 0; continue }
+        if i == args.count { return usage("missing option value") }
+        let value = args[i].span()
+        if key == 8 {
+            if is(value, "easy") { options.clues = 36 }
+            else if is(value, "medium") { options.clues = 32 }
+            else if is(value, "hard") { options.clues = 28 }
+            else { return usage("expected easy|medium|hard") }
+        } else {
+            guard case .some(let n) = unsigned(value) else { return usage("expected unsigned decimal integer") }
+            switch key {
+            case 1: options.seed = u32(n)
+            case 2:
+                if n == 0 { return usage("numeric value out of range") }
+                options.count = n
+            default:
+                if n > 81 { return usage("numeric value out of range") }
+                options.clues = n
+            }
+        }
+        i += 1
+    }
+    if popcount(u16(seen & 44)) > 1 {
+        return usage("--clues, --difficulty and --minimal are mutually exclusive")
+    }
+    var out = io.buffered_writer<io.Output>(io.stdout(), capacity: 8192, allocator: core.system_allocator())?
+    var err = io.stderr()
+    for index in 0..<options.count {
+        let seed = u32((Int(options.seed) + index) & 4294967295)
+        let result = generate_board(seed, options.clues, options.symmetry)
+        if result.exhausted {
+            out.flush()?
+            io.write_literal(&err, "generate index=")?
+            io.write(&err, index + 1)?
+            io.write_literal(&err, " seed=")?
+            io.write(&err, seed)?
+            io.write_literal(&err, " fuel; valid completed prefix retained; repeating the same seed repeats the failure\n")?
+            return .ok(4)
+        }
+        write_board(&out, result.cells)?
+        if !options.minimal && result.clues != options.clues {
+            io.write_literal(&err, "TargetUnmet index=")?
+            io.write(&err, index + 1)?
+            io.write_literal(&err, " seed=")?
+            io.write(&err, seed)?
+            io.write_literal(&err, " target=")?
+            io.write(&err, options.clues)?
+            io.write_literal(&err, " reached=")?
+            io.write(&err, result.clues)?
+            io.write_literal(&err, "\n")?
+        }
+    }
+    out.flush()?
+    return .ok(0)
+}
+
+func verify_solution(_ original: [Int; 81], _ solved: [Int; 81]) -> Bool {
+    var board = empty_board()
+    for i in 0..<81 {
+        let digit = solved[i]
+        if digit < 1 || digit > 9 || (original[i] != 0 && original[i] != digit) { return false }
+        let bit = digit_bit(digit)
+        let row = i / 9
+        let col = i % 9
+        if !candidate_bit(board.rows[row], board.cols[col], board.boxes[box_of(row, col)], bit) { return false }
+        place(&board, i, digit, bit)
+    }
+    return true
+}
+
+func clock_ns() -> Optional<Int> uses system.Clock {
+    switch system.Clock.monotonic() {
+    case .err(_): return .none
+    case .ok(let time): return .some(time.seconds * 1000000000 + time.nanoseconds)
+    }
+}
+
+func bench(_ jobs: ReadSpan<Board>) -> Result<Int, io.Error> uses system.Clock {
+    if jobs.count == 0 {
+        var err = io.stderr()
+        io.write_literal(&err, "empty benchmark\n")?
+        return .ok(2)
+    }
+    guard case .some(let start) = clock_ns() else { return usage("monotonic clock failed") }
+    for item in jobs {
+        var board = item
+        let result = solve_board(&board, 1, 200000)
+        if result.exhausted || result.found == 0 || !verify_solution(item.cells, result.first) {
+            var err = io.stderr()
+            io.write_literal(&err, "benchmark solve failed\n")?
+            return .ok(4)
+        }
+    }
+    guard case .some(let end) = clock_ns() else { return usage("monotonic clock failed") }
+    let ms = (end - start) / 1000000
+    var out = io.stdout()
+    io.write_literal(&out, "N=")?
+    io.write(&out, jobs.count)?
+    io.write_literal(&out, " mode=cpu threads=1 total_ms=")?
+    io.write(&out, ms)?
+    io.write_literal(&out, " per_ms=")?
+    io.write(&out, ms / jobs.count)?
+    io.write_literal(&out, "\n")?
+    return .ok(0)
+}
+
+func file_cli(_ path_bytes: ReadSpan<u8>, _ cmd: Int) -> Result<Int, io.Error> uses system.Files, system.Clock {
+    guard case .ok(let path) = text.validate(path_bytes) else { return usage("file path must be UTF-8") }
+    let allocator = core.system_allocator()
+    guard case .ok(let file) = system.Files.open_with(text.bytes(path),
+        options: system.OpenOptions(nonblocking: true), allocator: allocator) else {
+        return usage("file open failed")
+    }
+    guard case .ok(let metadata) = file.metadata() else { return usage("file size failed") }
+    if metadata.kind != .regular { return usage("file must be regular") }
+    if metadata.size > 16777216 { return usage("file exceeds the 16 MiB input limit") }
+    var reader = io.buffered_reader<io.File>(io.from_system(consume file), capacity: 8192,
+        allocator: allocator)?
+    let buffer = reader.read_all(max_bytes: 16777216, allocator: allocator)?
+    let source = buffer.span()
+    var out = io.buffered_writer<io.Output>(io.stdout(), capacity: 8192, allocator: allocator)?
+    var jobs = core.buffer<Board>(capacity: 0)
+    var start = 0
+    var line_no = 1
+    while start < source.count {
+        var end = start
+        while end < source.count && source[end] != b'\n' { end += 1 }
+        var len = end - start
+        if len > 0 && source[start + len - 1] == b'\r' { len -= 1 }
+        if len > 0 && source[start] != b'#' {
+            if let line = core.slice_read<u8>(source, start: start, count: len) {
+                if cmd == 0 {
+                    let parsed = strict_parse(line)
+                    if parsed.reason != 0 {
+                        var err = io.stderr()
+                        reason(&err, parsed)?
+                        return .ok(2)
+                    }
+                    jobs.append(parsed.board)
+                } else {
+                    io.write(&out, line_no)?
+                    io.write_literal(&out, " ")?
+                    _ = evaluate(&out, cmd, line, true)?
+                }
+            }
+        }
+        start = end + 1
+        line_no += 1
+    }
+    if cmd == 0 { return bench(jobs.span()) }
+    out.flush()?
+    return .ok(0)
+}
+
+func dispatch() -> Result<Int, io.Error> uses system.Environment, system.Input, system.Files, system.Clock {
+    guard case .ok(let owned) = system.Environment.arguments(allocator: core.system_allocator()) else {
+        return usage("could not read arguments")
+    }
+    let args = owned.span()
+    if args.count <= 1 { return legacy_run() }
+    let name = args[1].span()
+    let cmd = mode(name)
+    if cmd != 0 {
+        if args.count != 3 { return usage("expected exactly one puzzle") }
+        var out = io.stdout()
+        return evaluate(&out, cmd, args[2].span(), false)
+    }
+    if args.count == 2 && (is(name, "--help") || is(name, "help")) { return help() }
+    if is(name, "generate") { return generate_cli(args) }
+    if is(name, "batch") {
+        if args.count != 4 { return usage("batch requires a file and mode") }
+        let batch_mode = mode(args[3].span())
+        if batch_mode == 0 { return usage("unknown batch mode") }
+        return file_cli(args[2].span(), batch_mode)
+    }
+    if is(name, "bench") {
+        if args.count == 3 { return file_cli(args[2].span(), 0) }
+        if args.count == 4 && is(args[2].span(), "--generate") {
+            guard case .some(let count) = unsigned(args[3].span()) else { return usage("invalid benchmark size") }
+            if count != 1 && count != 10 && count != 100 && count != 1000 && count != 10000 {
+                return usage("invalid benchmark size")
+            }
+            var jobs = core.buffer<Board>(capacity: count)
+            for i in 1..<(count + 1) {
+                let result = generate_board(u32(i), 36, false)
+                if result.exhausted {
+                    var err = io.stderr()
+                    io.write_literal(&err, "generation fuel\n")?
+                    return .ok(4)
+                }
+                jobs.append(from_cells(result.cells))
+            }
+            return bench(jobs.span())
+        }
+        return usage("bench expects exactly one file or --generate N")
+    }
+    return usage("unknown command")
+}

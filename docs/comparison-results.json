@@ -1,0 +1,151 @@
+{
+  "bend_reference_revision": "5af37cd12f861f83bfede3c1910a1d980e8411ea",
+  "bend_source_checked": true,
+  "bend_binary_sha256": "eb4fc4f76e8a2887df4bb1bb54b9611c36092ec895c2f8790d29debb7258d590",
+  "yugo_binary_sha256": "0db938859c3e03e18f0c42af4316a57bdfbf07cdb75754d996edc6f70fa6d734",
+  "host": {
+    "system": "Linux-6.18.57-x86_64-with-glibc2.41",
+    "python": "3.12.14",
+    "allowed_cpu_ids": [
+      8
+    ],
+    "cpu_model": "AMD EPYC 9V74 80-Core Processor"
+  },
+  "timing": "alternating native CLI batch solve; includes spawn, file read and output capture",
+  "contracts": {
+    "exact_matches": 119,
+    "semantic_matches": 18,
+    "generation": [
+      {
+        "options": [
+          "--clues",
+          "32"
+        ],
+        "same_puzzle_bytes": true
+      },
+      {
+        "options": [
+          "--difficulty",
+          "hard"
+        ],
+        "same_puzzle_bytes": true
+      },
+      {
+        "options": [
+          "--clues",
+          "80",
+          "--symmetry"
+        ],
+        "same_puzzle_bytes": true
+      },
+      {
+        "options": [
+          "--minimal"
+        ],
+        "same_puzzle_bytes": true
+      },
+      {
+        "options": [
+          "--minimal",
+          "--symmetry"
+        ],
+        "same_puzzle_bytes": true
+      },
+      {
+        "options": [
+          "--seed",
+          "4294967295",
+          "--count",
+          "3",
+          "--clues",
+          "81"
+        ],
+        "same_puzzle_bytes": true
+      }
+    ]
+  },
+  "benchmark": {
+    "easy": {
+      "puzzles": 1000,
+      "input_sha256": "dcd428de183c00e22fa0f43587644cce95a412d044fbd2c71546bdf5a87b6069",
+      "bend_wall_ms": [
+        7.067235,
+        8.444965,
+        7.91185,
+        7.42175,
+        6.556454,
+        7.064291,
+        6.998091,
+        7.138323,
+        7.198524,
+        9.28982,
+        7.32214,
+        8.595892,
+        7.85886,
+        8.406807,
+        9.29696
+      ],
+      "yugo_wall_ms": [
+        9.694119,
+        9.973642,
+        8.914012,
+        8.904668,
+        8.716514,
+        12.958846,
+        9.367757,
+        9.132477,
+        9.228597,
+        9.288588,
+        9.809324,
+        8.898158,
+        9.718707,
+        9.558916,
+        9.320025
+      ],
+      "bend_median_ms": 7.42175,
+      "yugo_median_ms": 9.320025,
+      "bend_div_yugo_median": 0.7963229712366652
+    },
+    "hard": {
+      "puzzles": 20,
+      "input_sha256": "9fecc5591b810aaf8811c507c386f10e13c97966a3efe2626430741aacdf31d7",
+      "bend_wall_ms": [
+        19.370331,
+        14.392059,
+        14.131906,
+        17.213787,
+        13.855169,
+        14.451909,
+        13.973107,
+        18.524395,
+        18.478315,
+        13.439972,
+        14.384788,
+        18.36853,
+        19.090329,
+        14.343857,
+        13.80924
+      ],
+      "yugo_wall_ms": [
+        49.97683,
+        50.102691,
+        45.047491,
+        47.704741,
+        64.431764,
+        65.766173,
+        62.614121,
+        51.020476,
+        57.025607,
+        46.267643,
+        43.827921,
+        51.071312,
+        51.29588,
+        47.776259,
+        43.514158
+      ],
+      "bend_median_ms": 14.392059,
+      "yugo_median_ms": 50.102691,
+      "bend_div_yugo_median": 0.28725121770405504
+    }
+  }
+}

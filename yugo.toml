@@ -1,0 +1,5 @@
+[package]
+name = "sudoku_engine_yugo"
+version = "0.1.0"
+kind = "executable"
+yugo = "0.1"
